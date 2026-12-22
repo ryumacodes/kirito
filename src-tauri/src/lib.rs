@@ -1926,18 +1926,52 @@ fn run_wine_process_with_key_and_app_name(
     args: &[&str],
     preloader_app_name: Option<&str>,
 ) -> Result<(), String> {
-    if bottle.name == "Steam" || app_key == Some("steam-client") {
+    let steam = args.first().is_some_and(|exe| {
+        exe.rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("steam.exe"))
+    });
+    if steam || bottle.name == "Steam" || app_key == Some("steam-client") {
         steam_logs::protect(&bottle.path)?;
     }
     let override_settings = app_key.and_then(|key| bottle.app_settings.get(key));
-    let engine = select_engine(app, override_settings)?;
+    // The bundled Metal host predates the 64-bit Steam client. Keep game
+    // profiles and explicitly selected engines independent of the launcher.
+    let stable_client = steam
+        && steam_app_id_from_key(app_key).is_none()
+        && override_settings
+            .and_then(|s| s.engine_executable.as_ref())
+            .is_none();
+    let engine = if stable_client {
+        let executable = managed_wine_executable(app)?;
+        if !is_executable(&executable) {
+            install_bundled_wine_engine(app)?;
+        }
+        WineEngine {
+            display_name: engine_name(&executable),
+            d3d_metal_capable: false,
+            executable,
+        }
+    } else {
+        select_engine(app, override_settings)?
+    };
     let effective_settings = effective_settings(&bottle.settings, override_settings);
 
     let logs_dir = logs_dir(app)?;
     ensure_dir(&logs_dir)?;
 
     let mut command = Command::new(&engine.executable);
-    command.args(args);
+    if steam {
+        command
+            .arg(args[0])
+            .args(["-cef-disable-gpu", "-cef-disable-gpu-compositing"])
+            .args(&args[1..]);
+    } else {
+        command.args(args);
+    }
+    if stable_client {
+        command.env("WINEDLLOVERRIDES", "mscoree,mshtml=");
+    }
     command.env("WINEPREFIX", &bottle.path);
     command.env("WINEDEBUG", "-all");
     command.env(
