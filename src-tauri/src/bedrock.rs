@@ -56,7 +56,16 @@ fn progress(app: &tauri::AppHandle, message: &str, percent: u64) {
     );
 }
 
+fn require_gdk_host() -> Result<(), String> {
+    if native_wine::enabled() {
+        return Err(
+            "Bedrock needs an ARM64 Xbox GDK bridge. The installed bridge is Intel-only.".into(),
+        );
+    }
+    Ok(())
+}
 pub fn prepare(app: &tauri::AppHandle) -> Result<(), String> {
+    require_gdk_host()?;
     let destination = runtime(app)?;
     if valid_runtime(&destination) {
         return Ok(());
@@ -242,6 +251,7 @@ pub fn install(app: &tauri::AppHandle) -> Result<(), String> {
 }
 fn wine_command(app: &tauri::AppHandle) -> Result<Command, String> {
     let runtime = runtime(app)?;
+    require_gdk_host()?;
     let mut command = Command::new(runtime.join("dist/bin/wine"));
     command
         .env("WINEPREFIX", prefix(app)?)

@@ -82,6 +82,20 @@ The macOS app bundle is produced under Tauri's release bundle directory.
 
 kirito is an early prototype. Steam install/launch, Steam game detection, compatibility display, bottle creation, Wine tool launching, and the core macOS UI are in progress. The goal is a friendly Windows-app launcher for Mac users who want Wine's flexibility without needing to manage Wine by hand.
 
+## Apple silicon without Rosetta
+
+On Apple silicon with macOS 27 or later, Kirito downloads the ARM64
+[MetalSharp Wine 17 release](https://github.com/metalsharp/MetalSharp-Wine/releases/tag/v17.0)
+on first launch (1.63 GB), checks its SHA-256 and installs it under Engines.
+FEX handles Windows x86 and x64 code. Kirito keeps new Windows environments in
+`Bottles-ARM64`. The original `Bottles` directory is preserved and does not
+appear in this library. Reinstall applications into native bottles. Do not
+copy an Intel Wine system directory into an ARM64 bottle.
+
+Run `bash scripts/test_native_wine.sh /absolute/path/to/MetalSharp-Wine.app`
+to check Windows ARM64, x64, x86 and Direct3D in a temporary prefix. This does
+not certify individual games or future macOS releases.
+
 ## Metal runtime verification
 
 The tested runtime is included as `Engines/metal-runtime.tar.gz` through Git LFS.
@@ -97,13 +111,13 @@ pnpm run tauri:build
 The build verifies `Engines/metal-runtime.sha256` and fails clearly if the archive
 is missing, corrupted, or still an LFS pointer. GitHub source ZIP downloads do not
 replace an LFS checkout. The built Mac app includes the runtime for end users;
-they do not need Git LFS or separate Metal downloads.
+they do not need Git LFS. The native ARM64 runtime downloads separately.
 
 Maintainers can replace the matched host and libraries in `Engines/gptk-wine`
 and `Engines/d3dmetal-redist`, test them, and run `scripts/package_metal.sh`.
 Commit the archive and checksum together. Redistribution is enabled at the
 publisher's explicit direction under their stated permission.
-On first launch Kirito installs it as **D3DMetal (kirito)**. Enable D3DMetal in the
+On older systems Kirito installs it as **D3DMetal (kirito)**. Enable D3DMetal in the
 bottle or app settings. Quit an already-running Steam client before switching engines.
 
 Run `./scripts/test_metal.sh` to compile and run a small DirectX 11/12 hardware-device
@@ -112,6 +126,8 @@ required. A runtime path may be passed as the first argument to test the install
 copy. Both device checks must pass; this is not a guarantee of game compatibility.
 
 ## Experimental Minecraft Bedrock (PC license)
+
+The dedicated Xbox GDK bridge is Intel-only. This integration is unavailable in ARM64 mode.
 
 The Install catalog provides **Minecraft Bedrock → Set up Bedrock** for an owned
 Minecraft for Windows purchase. Setup uses Xodus Microsoft sign-in and a separate

@@ -75,6 +75,7 @@ type WineEngine = {
   displayName: string;
   executable: string;
   d3dMetalCapable?: boolean;
+  nativeFex?: boolean;
 };
 
 type SteamStatus = {
@@ -669,7 +670,7 @@ async function ensureEngineInstalled() {
   state.status = "Installing Wine engine…";
   state.installProgress = {
     appName: "Wine",
-    message: "Preparing Wine Stable…",
+    message: "Preparing Windows runtime…",
     stepIndex: 1,
     stepTotal: 3,
     percent: 5
@@ -1358,6 +1359,7 @@ function protonTierLabel(tier: string) {
 }
 
 function catalogActionLabel(item: CatalogApp) {
+  if (item.id === "minecraft-bedrock" && state.engines[0]?.nativeFex) return "Needs ARM64 GDK";
   if (item.id === "minecraft-bedrock") return state.bedrock.installed ? "Play" : "Set up Bedrock";
   if (item.id === "steam" && state.steam.running) return "Running";
   if (item.id === "steam" && state.steam.installed) return "Open";
@@ -1365,6 +1367,7 @@ function catalogActionLabel(item: CatalogApp) {
 }
 
 function catalogActionDisabled(item: CatalogApp) {
+  if (item.id === "minecraft-bedrock" && state.engines[0]?.nativeFex) return "disabled";
   if (state.busy) return "disabled";
   return item.id === "steam" && state.steam.running ? "disabled" : "";
 }
@@ -1484,7 +1487,7 @@ function appSettingsPage(target: AppSettingsTarget) {
       <div class="settings-grid app-override-grid">
         ${engineOverrideControl(settings.engineExecutable)}
         ${overrideSelect("app-vsync", "VSync", settings.vsync, `Bottle default: ${bottle.settings.vsync ? "On" : "Off"}`)}
-        ${overrideSelect("app-d3dmetal", "D3DMetal", settings.d3dMetal, `Bottle default: ${bottle.settings.d3dMetal ? "On" : "Off"}`)}
+        ${state.engines[0]?.nativeFex ? "" : overrideSelect("app-d3dmetal", "D3DMetal", settings.d3dMetal, `Bottle default: ${bottle.settings.d3dMetal ? "On" : "Off"}`)}
         ${overrideSelect("app-dxvk", "DXVK", settings.dxvk, `Bottle default: ${bottle.settings.dxvk ? "On" : "Off"}`)}
         ${overrideSelect("app-msync", "MSync", settings.msync, `Bottle default: ${bottle.settings.msync ? "On" : "Off"}`)}
         ${overrideSelect("app-retina", "Retina", settings.retina, `Bottle default: ${bottle.settings.retina ? "On" : "Off"}`)}
@@ -1983,7 +1986,7 @@ function explainSteamLaunchFailure(appId: number): LaunchFailure {
     ?? state.steamResults.find((item) => item.appId === appId);
   const gameName = game?.name ?? "Steam game";
   const antiCheat = antiCheatReportForName(gameName);
-  if (appId === 730 && !state.engines.some((engine) => engine.d3dMetalCapable)) {
+  if (appId === 730 && !state.engines.some((engine) => engine.d3dMetalCapable || engine.nativeFex)) {
     return {
       appId,
       gameName,
@@ -2260,7 +2263,7 @@ function settingsHome() {
         <h3>Basics</h3>
         <button data-refresh>Refresh</button>
       </div>
-      ${settingsRow("Engine", state.engines[0]?.displayName ?? (engineEnsureInFlight ? "Installing…" : "Not found"), state.engines.length ? (state.engines.some((engine) => engine.d3dMetalCapable) ? "D3DMetal capable" : "Wine only — CS2 needs CrossOver/GPTK") : engineEnsureInFlight ? "Downloading Wine Stable" : "Wine installs automatically on launch")}
+      ${settingsRow("Engine", state.engines[0]?.displayName ?? (engineEnsureInFlight ? "Installing…" : "Not found"), state.engines[0]?.nativeFex ? "No Rosetta · Separate ARM64 bottles. Reinstall Windows apps here. Original bottles are preserved." : state.engines.length ? (state.engines.some((engine) => engine.d3dMetalCapable) ? "D3DMetal capable" : "Wine only — CS2 needs CrossOver/GPTK") : engineEnsureInFlight ? "Downloading Windows runtime" : "Wine installs automatically on launch")}
       ${settingsRow("Apps", `${libraryItemCount()} installed`, "Shown in Library")}
       ${settingsRow("Steam", steamSettingsValue(), "Install from the catalog")}
       ${settingsRow("Bottles", `${state.bottles.length}`, "Created automatically")}
@@ -2385,7 +2388,7 @@ function bottleDetail(bottle: Bottle) {
     </section>
 
     <section class="settings-grid">
-      ${toggleCard("D3DMetal", "Prefer Apple's Direct3D-to-Metal path when available.", bottle.settings.d3dMetal)}
+      ${state.engines[0]?.nativeFex ? toggleCard("Metal", "Mullion translates Direct3D to Metal.", !bottle.settings.dxvk) : toggleCard("D3DMetal", "Prefer Apple's Direct3D-to-Metal path when available.", bottle.settings.d3dMetal)}
       ${toggleCard("DXVK", "Translate Direct3D 9/10/11 through Vulkan/MoltenVK.", bottle.settings.dxvk)}
       ${toggleCard("MSync", "Use synchronization support when the engine has it.", bottle.settings.msync)}
       ${toggleCard("Retina", "Expose high-DPI scaling to Windows apps.", bottle.settings.retina)}
@@ -2433,7 +2436,7 @@ function engineRow(engine: WineEngine) {
         <strong>${escapeHtml(engine.displayName)}</strong>
         <small>${escapeHtml(engine.executable)}</small>
       </div>
-      <span class="pill">${engine.d3dMetalCapable ? "D3DMetal" : "Wine"}</span>
+      <span class="pill">${engine.nativeFex ? "ARM64 + FEX" : engine.d3dMetalCapable ? "D3DMetal" : "Wine"}</span>
     </div>
   `;
 }
@@ -2887,7 +2890,7 @@ function bindEvents() {
     const settings: AppSettings = {
       engineExecutable,
       vsync: readOverride("app-vsync"),
-      d3dMetal: readOverride("app-d3dmetal"),
+      d3dMetal: state.engines[0]?.nativeFex ? null : readOverride("app-d3dmetal"),
       dxvk: readOverride("app-dxvk"),
       msync: readOverride("app-msync"),
       retina: readOverride("app-retina")

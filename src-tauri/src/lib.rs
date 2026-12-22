@@ -1,4 +1,5 @@
 mod bedrock;
+mod native_wine;
 mod steam_logs;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -85,6 +86,7 @@ struct WineEngine {
     display_name: String,
     executable: PathBuf,
     d3d_metal_capable: bool,
+    native_fex: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -297,6 +299,9 @@ fn ensure_engine(app: tauri::AppHandle) -> Result<Vec<WineEngine>, String> {
         .lock()
         .map_err(|_| "Wine engine install is already in progress.".to_string())?;
 
+    if native_wine::enabled() {
+        return native_wine::install(&app);
+    }
     let existing = detect_engines(&app)?;
     if existing.iter().any(|engine| engine.d3d_metal_capable) {
         return Ok(existing);
@@ -321,6 +326,9 @@ fn ensure_engine(app: tauri::AppHandle) -> Result<Vec<WineEngine>, String> {
 }
 
 fn detect_engines(app: &tauri::AppHandle) -> Result<Vec<WineEngine>, String> {
+    if native_wine::enabled() {
+        return native_wine::list(app);
+    }
     let root = app_root(app)?;
     let mut candidates = vec![
         managed_d3dmetal_wine_executable(app)?,
@@ -363,6 +371,7 @@ fn detect_engines(app: &tauri::AppHandle) -> Result<Vec<WineEngine>, String> {
             engines.push(WineEngine {
                 display_name: engine_name(&path),
                 d3d_metal_capable: engine_supports_d3dmetal(&path),
+                native_fex: false,
                 executable: path,
             });
         }
@@ -380,7 +389,6 @@ fn detect_engines(app: &tauri::AppHandle) -> Result<Vec<WineEngine>, String> {
 
 fn install_bundled_wine_engine(app: &tauri::AppHandle) -> Result<(), String> {
     ensure_dir(&engines_dir(app)?)?;
-    ensure_rosetta_best_effort();
 
     let archive = engines_dir(app)?.join(WINE_STABLE_ARCHIVE);
     let wine_app = managed_wine_app(app)?;
@@ -520,19 +528,6 @@ fn find_extracted_wine_app(staging: &Path) -> Option<PathBuf> {
 
 fn clear_quarantine(path: &Path) {
     let _ = Command::new("xattr").args(["-cr"]).arg(path).status();
-}
-
-fn ensure_rosetta_best_effort() {
-    let check = Command::new("/usr/bin/arch")
-        .args(["-x86_64", "/usr/bin/true"])
-        .status();
-    if check.map(|status| status.success()).unwrap_or(false) {
-        return;
-    }
-
-    let _ = Command::new("/usr/sbin/softwareupdate")
-        .args(["--install-rosetta", "--agree-to-license"])
-        .status();
 }
 
 fn ensure_authorized_engine_url(url: &str) -> Result<(), String> {
@@ -1098,6 +1093,9 @@ fn ensure_cs2_d3dmetal_engine(app: &tauri::AppHandle, bottle: &mut Bottle) -> Re
     let override_settings = bottle.app_settings.get(&app_key).cloned();
     let engine = select_engine(app, override_settings.as_ref())?;
 
+    if native_wine::enabled() {
+        return Ok(());
+    }
     if engine.d3d_metal_capable {
         if bottle
             .app_settings
@@ -1874,7 +1872,7 @@ fn apply_wine_process_hints(
         );
     }
 
-    if should_advertise_rosetta_avx(app_key, args) {
+    if !native_wine::enabled() && should_advertise_rosetta_avx(app_key, args) {
         command.env("ROSETTA_ADVERTISE_AVX", "1");
     }
 
@@ -1937,7 +1935,8 @@ fn run_wine_process_with_key_and_app_name(
     let override_settings = app_key.and_then(|key| bottle.app_settings.get(key));
     // The bundled Metal host predates the 64-bit Steam client. Keep game
     // profiles and explicitly selected engines independent of the launcher.
-    let stable_client = steam
+    let stable_client = !native_wine::enabled()
+        && steam
         && steam_app_id_from_key(app_key).is_none()
         && override_settings
             .and_then(|s| s.engine_executable.as_ref())
@@ -1950,6 +1949,7 @@ fn run_wine_process_with_key_and_app_name(
         WineEngine {
             display_name: engine_name(&executable),
             d3d_metal_capable: false,
+            native_fex: false,
             executable,
         }
     } else {
@@ -1961,6 +1961,11 @@ fn run_wine_process_with_key_and_app_name(
     ensure_dir(&logs_dir)?;
 
     let mut command = Command::new(&engine.executable);
+    if steam && engine.native_fex {
+        if let Some(dir) = steam_exe(bottle).parent().filter(|dir| dir.is_dir()) {
+            command.current_dir(dir);
+        }
+    }
     if steam {
         command
             .arg(args[0])
@@ -2056,12 +2061,18 @@ fn select_engine(
     app: &tauri::AppHandle,
     settings: Option<&AppSettings>,
 ) -> Result<WineEngine, String> {
+    if native_wine::enabled() {
+        return native_wine::list(app)?.into_iter().next().ok_or_else(|| {
+            "ARM64 Wine is still being installed. Check Settings and retry.".to_string()
+        });
+    }
     let engines = list_engines(app.clone())?;
     if let Some(path) = settings.and_then(|settings| settings.engine_executable.as_ref()) {
         if is_executable(path) {
             return Ok(WineEngine {
                 display_name: engine_name(path),
                 d3d_metal_capable: engine_supports_d3dmetal(path),
+                native_fex: false,
                 executable: path.clone(),
             });
         }
@@ -2630,6 +2641,9 @@ fn install_wine_bundled_dlls(
     dlls: &[&str],
 ) -> Result<(), String> {
     let engine = select_engine(app, None)?;
+    if native_wine::enabled() {
+        return Ok(());
+    } // Keep ARM64EC system DLLs from wineboot.
     let Some(wine_root) = wine_runtime_root(&engine.executable) else {
         return Err(format!(
             "Could not resolve Wine runtime root from {}",
@@ -3215,6 +3229,9 @@ fn app_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn bottles_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if native_wine::enabled() {
+        return Ok(app_data_root(app)?.join("Bottles-ARM64"));
+    }
     let dir = app_data_root(app)?.join("Bottles");
     migrate_legacy_dir(app, "Bottles", &dir)?;
     Ok(dir)
@@ -3321,6 +3338,17 @@ fn apply_graphics_backend_env(
     engine: &WineEngine,
     settings: &BottleSettings,
 ) {
+    if engine.native_fex {
+        command
+            .env(
+                "GRAPHICS_BACKEND",
+                if settings.dxvk { "vkd3d" } else { "dxmt" },
+            )
+            .env_remove("ROSETTA_ADVERTISE_AVX")
+            .env_remove("WINEDLLPATH")
+            .env_remove("WINED3DMETAL");
+        return;
+    }
     if settings.d3d_metal && engine.d3d_metal_capable {
         if let Some(lib) = d3dmetal_library_dir(&engine.executable) {
             // Load Apple's Wine bridges, even if the prefix has native DXVK DLLs.
@@ -3857,6 +3885,7 @@ mod metal_tests {
             display_name: "Test".into(),
             executable: runtime.0.join("bin/wine64"),
             d3d_metal_capable: true,
+            native_fex: false,
         };
         let mut settings = default_bottle_settings();
         settings.msync = false;
