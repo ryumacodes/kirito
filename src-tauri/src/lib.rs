@@ -1966,7 +1966,7 @@ fn run_wine_process_with_key_and_app_name(
             command.current_dir(dir);
         }
     }
-    if steam {
+    if steam && !engine.native_fex {
         command
             .arg(args[0])
             .args(["-cef-disable-gpu", "-cef-disable-gpu-compositing"])
